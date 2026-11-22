@@ -216,7 +216,27 @@ class BrowserDriverManager:
             # 创建驱动
             self.logger.debug("开始初始化浏览器实例")
             if UNDETECTED_AVAILABLE:
-                raw_driver = uc.Chrome(options=options)
+                browser_kwargs = {}
+                if (os.getenv("GITHUB_ACTIONS") or os.getenv("CI")) and os.name != "nt":
+                    import re
+                    import subprocess
+
+                    try:
+                        chrome_binary = uc.find_chrome_executable()
+                        version_text = subprocess.check_output(
+                            [chrome_binary, "--version"], text=True, timeout=10
+                        )
+                        version_match = re.search(r"\b(\d+)\.", version_text)
+                        if not version_match:
+                            raise ValueError("无法识别Chrome版本")
+                        browser_kwargs = {
+                            "browser_executable_path": chrome_binary,
+                            "version_main": int(version_match.group(1)),
+                        }
+                        self.logger.info(f"匹配已安装的Chrome主版本: {version_match.group(1)}")
+                    except (OSError, subprocess.SubprocessError, TypeError, ValueError) as e:
+                        self.logger.warning(f"读取Chrome版本失败，使用默认驱动选择: {e}")
+                raw_driver = uc.Chrome(options=options, **browser_kwargs)
             else:
                 raw_driver = webdriver.Chrome(options=options)
 
@@ -316,3 +336,4 @@ class BrowserDriverManager:
             return True
         except Exception:
             return False
+
