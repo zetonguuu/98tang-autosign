@@ -6,6 +6,7 @@
 
 import re
 import logging
+import os
 from urllib.parse import urlsplit
 from typing import Optional, Dict, Any
 
@@ -347,6 +348,24 @@ class SignInManager:
             };
         """)
         self.logger.info(f"{label}页面特征: {info}")
+        if (os.getenv("GITHUB_EVENT_NAME") == "push" and label == "首页"
+                and isinstance(info, dict) and not any(info[k] for k in ("forms", "inputs", "links"))
+                and info["chars"] <= 120):
+            # 首次访问的无表单短提示，只保留汉字和常见英文单词。
+            words = self.driver.execute_script("""
+                const t = document.title + ' ' + document.body.innerText;
+                const safe = new Set(('the to of and your our please enabled enable cookies site browser ' +
+                    'this is a not in for it you from us allow access denied checking check wait page ' +
+                    'connection network security ensure safe verify human robot if javascript redirecting ' +
+                    'seconds before continue proceed request again try later unavailable maintenance ' +
+                    'temporarily error server has been blocked forbidden country region ip address ' +
+                    'using service protection under attack support turnstile cloudflare challenge ' +
+                    'are being redirected loading click here required secure device can we traffic ' +
+                    'detected unusual activity information need complete captcha').split(' '));
+                return (t.toLowerCase().match(/[一-鿿]+|[a-z]+/g) || [])
+                      .filter(w=>safe.has(w) || /^[一-鿿]+$/.test(w)).join(' ').slice(0,120);
+            """)
+            self.logger.info(f"公开入口提示词: {words}")
 
     def _open_login_form(self) -> bool:
         """使用现有的首页弹窗，无法打开时检查同一站点的 Discuz 登录页。"""
@@ -364,6 +383,28 @@ class SignInManager:
         if self._login_page_blocked():
             return False
         self._page_info("首页")
+        if not self.driver.find_elements("css selector", "form, a[href], input"):
+            from selenium.webdriver.support.ui import WebDriverWait
+            from selenium.common.exceptions import TimeoutException
+            try:
+                WebDriverWait(self.driver, 20).until(
+                    lambda d: d.find_elements("css selector", "form, a[href], input")
+                )
+            except TimeoutException:
+                self.logger.warning("等待首页加载 20 秒后仍无可用入口")
+            else:
+                self.logger.info("首页完成加载")
+                if self._login_page_blocked() or not self.handle_age_verification():
+                    return False
+                if self._login_page_blocked():
+                    return False
+                btn = self.element_finder.find_clickable_by_selectors(
+                    ["//button[contains(., '登录')]", "#loginsubmit"], timeout=2
+                )
+                if btn:
+                    BrowserHelper.safe_click(self.driver, btn, self.logger)
+                    if self.element_finder.find_by_selectors(["#fwin_login"], timeout=5):
+                        return True
         self.logger.info("首页没有登录弹窗，打开同站独立登录页")
         self.driver.get(self.base_url.rstrip("/") + "/member.php?mod=logging&action=login")
         TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
