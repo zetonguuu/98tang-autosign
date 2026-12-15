@@ -718,6 +718,28 @@ class SignInManager:
             self.logger.error(f"检查签到状态时出错: {e}")
             return "unknown"
 
+    def _signin_feedback(self):
+        """仅检查点击后出现的提示和控件类型，日志不包含页面正文。"""
+        result = self.driver.execute_script(r"""
+            const old = window.__beforeSignLines || [];
+            const added = document.body.innerText.split('\n').filter(l=>!old.includes(l));
+            const modal = [...document.querySelectorAll(
+                '#ntcwin, .alert_error, .alert_info, .alert_right, .fwinmask, [role=dialog], .layui-layer, #messagetext'
+            )].filter(e=>e.offsetWidth && e.offsetHeight);
+            const t = [...added, ...modal.map(m=>m.innerText)].join(' ');
+            const flags = ['回复','回帖','发帖','发贴','回贴','帖子','一次','至少','还需','还需要',
+                '今日','今天','昨天','时间','间隔','分钟','登录','完成','先','才能','才可','条件',
+                '签到','已签到','成功','未签到','失败','用户组','权限','抱歉','请','手机','客户端',
+                '限制','稍后','繁忙','维护','绑定','激活','邮箱','认证','验证','验证码','问题',
+                '答案','输入','算术','人机','安全','检查','访问','确定','确认','提交','取消','关闭',
+                '不允许','异常','积分','金币','不足','扣除','心情','奖励','错误','选择','连续'];
+            return {tags: flags.filter(k=>t.includes(k)), changes:added.length, dialogs:modal.length,
+                forms: modal.reduce((n,m)=>n+m.querySelectorAll('form').length,0),
+                answer: !!document.querySelector('input[name=secanswer],input[id*=secqaaverify]'),
+                buttons:modal.reduce((n,m)=>n+m.querySelectorAll('button').length,0)};
+        """)
+        self.logger.info(f"签到反馈: {result}")
+
     def _perform_signin_action(self) -> bool:
         """
         执行具体的签到操作
@@ -735,8 +757,10 @@ class SignInManager:
                 return False
 
             self.logger.info("点击今日未签到按钮")
-            BrowserHelper.safe_click(self.driver, sign_button, self.logger)
+            self.driver.execute_script("window.__beforeSignLines = document.body.innerText.split('\\n')")
+            sign_button.click()
             TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
+            self._signin_feedback()
             if not self.handle_sign_verification():
                 self.logger.error("签到验证失败")
                 return False
