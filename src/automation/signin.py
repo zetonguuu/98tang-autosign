@@ -328,6 +328,62 @@ class SignInManager:
         self.logger.error(reason)
         return True
 
+    def _page_info(self, label):
+        """仅输出固定标签、数量及响应码，不输出网址、页面正文或表单值。"""
+        info = self.driver.execute_script("""
+            const body = document.body?.innerText || '';
+            const tags = ['维护','访问受限','拒绝','禁止','繁忙','稍后','升级','停机','公告',
+                '最新地址','新域名','地址发布','永久地址','线路','入口','继续访问','满18岁',
+                '登录','登錄','注册','色花堂','98堂','验证','安全检查','请稍','点击进入',
+                'Cloudflare','Just a moment','blocked','denied','Checking','JavaScript',
+                'verify','captcha','Bad Gateway','unavailable','not found','Error'];
+            const txt = (document.title + ' ' + body).toLowerCase();
+            return {
+                http: performance.getEntriesByType('navigation')[0]?.responseStatus || 0,
+                tags: tags.filter(t=>txt.includes(t.toLowerCase())),
+                chars: body.length, forms: document.forms.length, links: document.links.length,
+                frames: window.frames.length, inputs: document.querySelectorAll('input').length,
+                scripts: document.scripts.length, discuz: typeof discuz_uid !== 'undefined'
+            };
+        """)
+        self.logger.info(f"{label}页面特征: {info}")
+
+    def _open_login_form(self) -> bool:
+        """使用现有的首页弹窗，无法打开时检查同一站点的 Discuz 登录页。"""
+        login_button = self.element_finder.find_clickable_by_selectors([
+            "//button[@type='submit']//em[contains(text(), '登录')]/..",
+            "//button[contains(text(), '登录')]",
+            "#loginsubmit",
+            'a[href*="mod=logging"][href*="action=login"]',
+        ], timeout=2)
+        if login_button:
+            BrowserHelper.safe_click(self.driver, login_button, self.logger)
+            TimingManager.smart_wait(TimingManager.NAVIGATION_DELAY, 1.0, self.logger)
+            if self.element_finder.find_by_selectors(["#fwin_login"], timeout=5):
+                return True
+        if self._login_page_blocked():
+            return False
+        self._page_info("首页")
+        self.logger.info("首页没有登录弹窗，打开同站独立登录页")
+        self.driver.get(self.base_url.rstrip("/") + "/member.php?mod=logging&action=login")
+        TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
+        if self._login_page_blocked():
+            return False
+        self._page_info("独立入口")
+        valid = self.driver.execute_script("""
+            const p = document.querySelector('input[type=password][name=password]');
+            const form = p?.form;
+            if (!form || !p.offsetWidth || !form.querySelector('input[name=username]')) return false;
+            const u = new URL(form.action);
+            return u.origin === location.origin && u.pathname.endsWith('/member.php')
+                && u.searchParams.get('mod') === 'logging' && form.method === 'post';
+        """)
+        if valid is not True:
+            self.logger.error("未找到本站登录表单，停止本次运行")
+            self.login_blocked = True
+            return False
+        return True
+
     def login(self) -> bool:
         """
         登录网站
@@ -352,39 +408,8 @@ class SignInManager:
             if self._login_page_blocked():
                 return False
 
-            # 查找并点击登录按钮
-            login_selectors = [
-                "//button[@type='submit']//em[contains(text(), '登录')]/..",
-                "//button[contains(text(), '登录')]",
-                "#loginsubmit",
-                'a[href*="mod=logging"][href*="action=login"]',
-            ]
-
-            login_button = self.element_finder.find_clickable_by_selectors(
-                login_selectors
-            )
-            if not login_button:
-                if not self._login_page_blocked():
-                    status = self.driver.execute_script(
-                        "return performance.getEntriesByType('navigation')[0]?.responseStatus || 0"
-                    )
-                    self.logger.error(f"未找到登录按钮，未填写账号密码，首页 HTTP 状态码: {status}")
+            if not self._open_login_form():
                 return False
-
-            button_text = login_button.text
-            self.logger.debug(f"找到登录按钮，文本: '{button_text}'，准备点击")
-            BrowserHelper.safe_click(self.driver, login_button, self.logger)
-            TimingManager.smart_wait(TimingManager.NAVIGATION_DELAY, 1.0, self.logger)
-
-            # 等待登录弹窗
-            self.logger.debug("等待登录弹窗出现")
-            login_popup = self.element_finder.find_by_selectors(
-                ["#fwin_login"], timeout=5
-            )
-            if not login_popup:
-                self.logger.warning("未检测到登录弹窗")
-            else:
-                self.logger.debug("登录弹窗已出现")
 
             # 填写登录表单
             self.logger.debug("开始填写登录表单")
@@ -400,8 +425,9 @@ class SignInManager:
             # 提交登录
             submit_selectors = [
                 "#fwin_login button[type='submit']",
-                "button[type='submit']",
                 "#loginsubmit",
+                "form[id^='loginform'] button[name='loginsubmit']",
+                "form[id^='loginform'] button[type='submit']",
             ]
 
             submit_button = self.element_finder.find_clickable_by_selectors(
