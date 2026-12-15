@@ -6,7 +6,6 @@
 
 import re
 import logging
-import os
 from urllib.parse import urlsplit
 from typing import Optional, Dict, Any
 
@@ -329,43 +328,46 @@ class SignInManager:
         self.logger.error(reason)
         return True
 
-    def _page_info(self, label):
-        """仅输出固定标签、数量及响应码，不输出网址、页面正文或表单值。"""
-        info = self.driver.execute_script("""
-            const body = document.body?.innerText || '';
-            const tags = ['维护','访问受限','拒绝','禁止','繁忙','稍后','升级','停机','公告',
-                '最新地址','新域名','地址发布','永久地址','线路','入口','继续访问','满18岁',
-                '登录','登錄','注册','色花堂','98堂','验证','安全检查','请稍','点击进入',
-                'Cloudflare','Just a moment','blocked','denied','Checking','JavaScript',
-                'verify','captcha','Bad Gateway','unavailable','not found','Error'];
-            const txt = (document.title + ' ' + body).toLowerCase();
-            return {
-                http: performance.getEntriesByType('navigation')[0]?.responseStatus || 0,
-                tags: tags.filter(t=>txt.includes(t.toLowerCase())),
-                chars: body.length, forms: document.forms.length, links: document.links.length,
-                frames: window.frames.length, inputs: document.querySelectorAll('input').length,
-                scripts: document.scripts.length, discuz: typeof discuz_uid !== 'undefined'
-            };
-        """)
-        self.logger.info(f"{label}页面特征: {info}")
-        if (os.getenv("GITHUB_EVENT_NAME") == "push" and label == "首页"
-                and isinstance(info, dict) and not any(info[k] for k in ("forms", "inputs", "links"))
-                and info["chars"] <= 120):
-            # 首次访问的无表单短提示，只保留汉字和常见英文单词。
-            words = self.driver.execute_script("""
-                const t = document.title + ' ' + document.body.innerText;
-                const safe = new Set(('the to of and your our please enabled enable cookies site browser ' +
-                    'this is a not in for it you from us allow access denied checking check wait page ' +
-                    'connection network security ensure safe verify human robot if javascript redirecting ' +
-                    'seconds before continue proceed request again try later unavailable maintenance ' +
-                    'temporarily error server has been blocked forbidden country region ip address ' +
-                    'using service protection under attack support turnstile cloudflare challenge ' +
-                    'are being redirected loading click here required secure device can we traffic ' +
-                    'detected unusual activity information need complete captcha').split(' '));
-                return (t.toLowerCase().match(/[一-鿿]+|[a-z]+/g) || [])
-                      .filter(w=>safe.has(w) || /^[一-鿿]+$/.test(w)).join(' ').slice(0,120);
-            """)
-            self.logger.info(f"公开入口提示词: {words}")
+    def _confirm_visit(self) -> bool:
+        """只处理同站首次访问时的中英文入口确认按钮。"""
+        if self._login_page_blocked():
+            return False
+        if not self.driver.execute_script(
+            "return document.body.innerText.includes('您即将访问') && "
+            "document.body.innerText.includes('确认访问') && !document.forms.length"
+        ):
+            return True
+
+        from selenium.webdriver.support.ui import WebDriverWait
+        from selenium.common.exceptions import TimeoutException
+
+        self.logger.info("发现首次访问确认页")
+        buttons = self.driver.find_elements(
+            "xpath",
+            "//body//*[not(self::script or self::style)]"
+            "[contains(normalize-space(.), '确认访问') and string-length(normalize-space(.)) < 32]"
+            "[not(.//*[contains(normalize-space(.), '确认访问')])]",
+        )
+        buttons = [b for b in buttons if b.is_displayed() and b.is_enabled()]
+        if len(buttons) != 1:
+            self.logger.error(f"没有唯一可用的确认访问按钮，匹配数量: {len(buttons)}")
+            return False
+        self.logger.info("点击确认访问")
+        buttons[0].click()
+        try:
+            WebDriverWait(self.driver, 20).until(lambda d: d.execute_script(
+                "return document.readyState !== 'loading' && !!document.body && "
+                "!document.body.innerText.includes('您即将访问') && "
+                "(document.body.innerText.trim().length > 0 || document.forms.length > 0)"
+            ))
+        except TimeoutException:
+            self.logger.error("点击确认访问后页面未继续，已停止登录")
+            self.login_blocked = True
+            return False
+        if self._login_page_blocked():
+            return False
+        self.logger.info("访问确认页已关闭，继续检查本站登录入口")
+        return True
 
     def _open_login_form(self) -> bool:
         """使用现有的首页弹窗，无法打开时检查同一站点的 Discuz 登录页。"""
@@ -382,35 +384,13 @@ class SignInManager:
                 return True
         if self._login_page_blocked():
             return False
-        self._page_info("首页")
-        if not self.driver.find_elements("css selector", "form, a[href], input"):
-            from selenium.webdriver.support.ui import WebDriverWait
-            from selenium.common.exceptions import TimeoutException
-            try:
-                WebDriverWait(self.driver, 20).until(
-                    lambda d: d.find_elements("css selector", "form, a[href], input")
-                )
-            except TimeoutException:
-                self.logger.warning("等待首页加载 20 秒后仍无可用入口")
-            else:
-                self.logger.info("首页完成加载")
-                if self._login_page_blocked() or not self.handle_age_verification():
-                    return False
-                if self._login_page_blocked():
-                    return False
-                btn = self.element_finder.find_clickable_by_selectors(
-                    ["//button[contains(., '登录')]", "#loginsubmit"], timeout=2
-                )
-                if btn:
-                    BrowserHelper.safe_click(self.driver, btn, self.logger)
-                    if self.element_finder.find_by_selectors(["#fwin_login"], timeout=5):
-                        return True
         self.logger.info("首页没有登录弹窗，打开同站独立登录页")
         self.driver.get(self.base_url.rstrip("/") + "/member.php?mod=logging&action=login")
         TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
         if self._login_page_blocked():
             return False
-        self._page_info("独立入口")
+        if not self._confirm_visit():
+            return False
         valid = self.driver.execute_script("""
             const p = document.querySelector('input[type=password][name=password]');
             const form = p?.form;
@@ -440,13 +420,16 @@ class SignInManager:
             self.driver.get(self.home_url)
             TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
 
+            if not self._confirm_visit():
+                return False
+
             # 处理年龄验证
             self.logger.debug("开始处理年龄验证")
             if not self.handle_age_verification():
                 self.logger.debug("年龄验证处理失败")
                 return False
 
-            if self._login_page_blocked():
+            if not self._confirm_visit():
                 return False
 
             if not self._open_login_form():
