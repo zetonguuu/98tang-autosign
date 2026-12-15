@@ -41,7 +41,7 @@ def cleanup_handler():
     global _app_instance
     if _app_instance:
         try:
-            print("\n\ud83e\uddf9 正在清理资源...")
+            print("\n正在清理资源...")
             _app_instance._cleanup()
             print("✅ 资源清理完成")
         except Exception as e:
@@ -50,7 +50,7 @@ def cleanup_handler():
 
 def signal_handler(signum, frame):
     """信号处理器"""
-    print(f"\n\ud83d\udea8 接收到信号 {signum}，正在安全退出...")
+    print(f"\n接收到信号 {signum}，正在安全退出...")
     cleanup_handler()
     sys.exit(128 + signum)
 

@@ -409,6 +409,8 @@ class AutoSignApp:
                     self.retry_manager.reset(operation)
                     return True
                 else:
+                    if self.signin_manager.login_blocked:
+                        return False
                     retry_count = self.retry_manager.get_retry_count(operation)
                     remaining = self.retry_manager.get_remaining_retries(operation)
                     self.logger.warning(
@@ -438,6 +440,11 @@ class AutoSignApp:
 
     def _perform_humanlike_activities(self) -> None:
         """执行拟人化活动"""
+        # 推送修复时只检查签到，避免每次提交都在论坛回帖。
+        if os.getenv("GITHUB_EVENT_NAME") == "push":
+            self.logger.info("代码推送测试：跳过浏览和回帖")
+            return
+
         # 检查两个拟人化功能是否都禁用
         enable_reply = self.config_manager.get("enable_reply", True)
         enable_browsing = self.config_manager.get("enable_random_browsing", True)
@@ -620,7 +627,6 @@ class AutoSignApp:
         """输出调试信息"""
         self.logger.debug("运行配置信息:")
         self.logger.debug(f"  - 基础URL: {self.config_manager.get('base_url')}")
-        self.logger.debug(f"  - 用户名: {self.config_manager.get('username')}")
         self.logger.debug(f"  - 无头模式: {self.config_manager.get('headless')}")
         self.logger.debug(
             f"  - 签到功能: {'启用' if self.config_manager.get('enable_checkin') else '禁用'}"

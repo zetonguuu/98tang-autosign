@@ -75,6 +75,7 @@ jobs:
         echo "🚀 开始执行自动签到任务"
         
     - name: 执行自动签到
+      id: autosign
       env:
         # 必需配置
         SITE_USERNAME: ${{ secrets.SITE_USERNAME }}
@@ -128,7 +129,6 @@ jobs:
         echo "📅 实际执行时间: $(date '+%Y-%m-%d %H:%M:%S') UTC"
         echo "🌏 北京时间: $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
         echo "⏰ 调度策略: 北京时间0:00~0:30随机执行"
-        echo "👤 用户名: $(echo $SITE_USERNAME | head -c 2)****$(echo $SITE_USERNAME | tail -c 3)"
         echo "🔗 目标网站: $BASE_URL"
         echo ""
         
@@ -146,7 +146,7 @@ jobs:
     - name: 执行结果通知
       if: always()
       run: |
-        if [ $? -eq 0 ]; then
+        if [ "${{ steps.autosign.outcome }}" = "success" ]; then
           echo "✅ 自动签到执行成功 (Environment secrets模式: 98tang-autosign)"
         else
           echo "❌ 自动签到执行失败"
@@ -209,6 +209,7 @@ jobs:
         echo "🚀 开始执行自动签到任务"
         
     - name: 执行自动签到
+      id: autosign
       env:
         # 必需配置
         SITE_USERNAME: ${{ secrets.SITE_USERNAME }}
@@ -263,7 +264,6 @@ jobs:
         echo "📅 实际执行时间: $(date '+%Y-%m-%d %H:%M:%S') UTC"
         echo "🌏 北京时间: $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
         echo "⏰ 调度策略: 北京时间0:00~0:30随机执行"
-        echo "👤 用户名: $(echo $SITE_USERNAME | head -c 2)****$(echo $SITE_USERNAME | tail -c 3)"
         echo "🔗 目标网站: $BASE_URL"
         echo ""
         
@@ -281,7 +281,7 @@ jobs:
     - name: 执行结果通知
       if: always()
       run: |
-        if [ $? -eq 0 ]; then
+        if [ "${{ steps.autosign.outcome }}" = "success" ]; then
           echo "✅ 自动签到执行成功 (Repository secrets模式 - 回退模式)"
           echo "💡 建议配置 98tang-autosign 环境以获得更好的安全性和管理"
         else

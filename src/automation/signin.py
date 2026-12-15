@@ -6,6 +6,7 @@
 
 import re
 import logging
+from urllib.parse import urlsplit
 from typing import Optional, Dict, Any
 
 from ..browser.helpers import BrowserHelper
@@ -35,7 +36,8 @@ class SignInManager:
         # 网站配置
         self.base_url = config.get("base_url", "https://www.sehuatang.org")
         self.home_url = self.base_url
-        self.sign_url = f"{self.base_url}/plugin.php?id=dsu_paulsign:sign"
+        self.login_blocked = False
+        self.sign_url = f"{self.base_url.rstrip('/')}/plugin.php?id=dd_sign:index"
 
         # 认证配置
         self.username = config.get("username", "")
@@ -236,10 +238,6 @@ class SignInManager:
             self.logger.debug("找到用户名输入框，开始填写")
             username_input.clear()
             username_input.send_keys(self.username)
-            self.logger.debug(
-                f"用户名已填写: {self.username[:2]}{'*' * (len(self.username) - 2) if len(self.username) > 2 else '***'}"
-            )
-
             # 密码输入框
             password_selectors = [
                 "#fwin_login input[name='password']",
@@ -311,6 +309,25 @@ class SignInManager:
             self.logger.error(f"处理安全提问失败: {e}")
             return False
 
+    def _login_page_blocked(self) -> bool:
+        """只记录页面类型，避免把页面内容或账户信息发到公开日志。"""
+        actual = urlsplit(self.driver.current_url)
+        target = urlsplit(self.home_url)
+        title = self.driver.title.strip().lower()
+        if (actual.scheme, actual.netloc) != (target.scheme, target.netloc):
+            reason = "首页跳转到了其他来源，已停止登录"
+        elif title.startswith(("just a moment", "请稍候", "正在验证您")) or (
+            self.driver.find_elements("css selector", "#challenge-running, #challenge-stage, #challenge-form")
+        ):
+            reason = "网站要求浏览器验证，未提交登录信息"
+        elif title.startswith(("access denied", "403 forbidden", "attention required")):
+            reason = "网站拒绝访问，未提交登录信息"
+        else:
+            return False
+        self.login_blocked = True
+        self.logger.error(reason)
+        return True
+
     def login(self) -> bool:
         """
         登录网站
@@ -332,18 +349,26 @@ class SignInManager:
                 self.logger.debug("年龄验证处理失败")
                 return False
 
+            if self._login_page_blocked():
+                return False
+
             # 查找并点击登录按钮
             login_selectors = [
                 "//button[@type='submit']//em[contains(text(), '登录')]/..",
                 "//button[contains(text(), '登录')]",
                 "#loginsubmit",
+                'a[href*="mod=logging"][href*="action=login"]',
             ]
 
             login_button = self.element_finder.find_clickable_by_selectors(
                 login_selectors
             )
             if not login_button:
-                self.logger.error("未找到登录按钮")
+                if not self._login_page_blocked():
+                    status = self.driver.execute_script(
+                        "return performance.getEntriesByType('navigation')[0]?.responseStatus || 0"
+                    )
+                    self.logger.error(f"未找到登录按钮，未填写账号密码，首页 HTTP 状态码: {status}")
                 return False
 
             button_text = login_button.text
@@ -363,7 +388,7 @@ class SignInManager:
 
             # 填写登录表单
             self.logger.debug("开始填写登录表单")
-            if not self.fill_login_form():
+            if self._login_page_blocked() or not self.fill_login_form():
                 self.logger.debug("登录表单填写失败")
                 return False
 
@@ -405,7 +430,8 @@ class SignInManager:
                 if error_message and "密码错误次数过多" in error_message:
                     self.logger.error(f"账号被锁定: {error_message}")
                     # 如果是账号锁定，不要继续重试，直接返回失败
-                    raise Exception(f"账号锁定: {error_message}")
+                    self.login_blocked = True
+                    return False
                 else:
                     self.logger.warning("登录失败")
                     return False
@@ -473,7 +499,17 @@ class SignInManager:
             )
 
             if not question_text:
-                self.logger.info("未发现验证问题，尝试直接提交")
+                # 没有题目时，部分页面仍要求在签到弹窗中确认。
+                confirm = self.element_finder.find_clickable_by_selectors(
+                    ['button[name="signsubmit"], input[type="submit"][name="signsubmit"]'],
+                    timeout=3,
+                )
+                if confirm:
+                    self.logger.info("发现签到确认按钮，提交一次")
+                    BrowserHelper.safe_click(self.driver, confirm, self.logger)
+                    TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
+                else:
+                    self.logger.info("没有额外的签到确认按钮，核对签到状态")
                 return True
 
             self.logger.info(f"处理验证问题: {question_text}")
@@ -640,30 +676,7 @@ class SignInManager:
             是否签到成功
         """
         try:
-            # 扩展签到按钮选择器，支持button和a标签
-            sign_button_selectors = [
-                # 原有的a标签选择器
-                "div.ddpc_sign_btna a.ddpc_sign_btn_red",
-                "a.ddpc_sign_btn_red",
-                'a[class*="sign_btn"]',
-                'a[href*="sign"]',
-                # 新增button标签选择器
-                'button[name="signsubmit"]',
-                'button[type="submit"][name="signsubmit"]',
-                'button.pn.pnc[name="signsubmit"]',
-                'button[class*="pn"][class*="pnc"]',
-                'button[type="submit"]',
-                'input[type="submit"][name="signsubmit"]',
-                'input[type="button"][name="signsubmit"]',
-                # XPath选择器
-                '//button[@name="signsubmit"]',
-                '//button[@type="submit" and @name="signsubmit"]',
-                '//button[contains(@class, "pn") and contains(@class, "pnc")]',
-                '//button[contains(text(), "签到")]',
-                '//input[@type="submit" and @name="signsubmit"]',
-                '//input[@type="button" and @name="signsubmit"]',
-            ]
-
+            sign_button_selectors = ["div.ddpc_sign_btna a.ddpc_sign_btn_red"]
             sign_button = self.element_finder.find_clickable_by_selectors(
                 sign_button_selectors
             )
@@ -671,58 +684,13 @@ class SignInManager:
                 self.logger.error("未找到可点击的签到按钮")
                 return False
 
-            # 检查按钮文本和属性
-            button_text = sign_button.text.strip()
-            button_class = sign_button.get_attribute("class") or ""
-            button_href = sign_button.get_attribute("href") or ""
-            button_name = sign_button.get_attribute("name") or ""
-            button_type = sign_button.get_attribute("type") or ""
-            button_tag = sign_button.tag_name.lower()
-
-            self.logger.debug(
-                f"找到签到按钮 - 标签: '{button_tag}', 文本: '{button_text}', "
-                f"class: '{button_class}', href: '{button_href}', "
-                f"name: '{button_name}', type: '{button_type}'"
-            )
-
-            # 确保这是一个有效的签到按钮
-            is_valid_button = (
-                # 原有的a标签判断
-                "ddpc_sign_btn_red" in button_class
-                or
-                # 新增button标签判断
-                button_name == "signsubmit"
-                or (button_type == "submit" and button_name == "signsubmit")
-                or ("pn" in button_class and "pnc" in button_class)
-                or
-                # 文本内容判断
-                any(keyword in button_text for keyword in ["签到", "点击", "Sign"])
-                or
-                # href判断
-                "sign" in button_href.lower()
-            )
-
-            if is_valid_button:
-                self.logger.info(
-                    f"开始点击签到按钮: '{button_text}' (标签: {button_tag}, name: {button_name})"
-                )
-                BrowserHelper.safe_click(self.driver, sign_button, self.logger)
-                TimingManager.smart_wait(
-                    TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger
-                )
-
-                # 处理签到验证
-                if self.handle_sign_verification():
-                    # 签到完成后，重新验证签到状态
-                    return self._verify_signin_success()
-                else:
-                    self.logger.error("❌ 签到验证失败")
-                    return False
-            else:
-                self.logger.warning(
-                    f"按钮不符合签到条件: '{button_text}' (标签: {button_tag}, name: {button_name})"
-                )
+            self.logger.info("点击今日未签到按钮")
+            BrowserHelper.safe_click(self.driver, sign_button, self.logger)
+            TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
+            if not self.handle_sign_verification():
+                self.logger.error("签到验证失败")
                 return False
+            return self._verify_signin_success()
 
         except Exception as e:
             self.logger.error(f"执行签到操作时出错: {e}")
@@ -773,94 +741,25 @@ class SignInManager:
         return False
 
     def _verify_signin_success(self, max_retries: int = 3) -> bool:
-        """
-        验证签到是否成功，检测系统繁忙状态并重试
-        如果刷新后仍显示未签到，重新执行签到流程
-
-        Args:
-            max_retries: 最大重试次数
-
-        Returns:
-            是否签到成功
-        """
-        for attempt in range(max_retries):
+        """只复查状态，不递归点击签到或重复提交表单。"""
+        for attempt in range(1, max_retries + 1):
+            self.logger.info(f"验证签到状态 (第 {attempt}/{max_retries} 次)")
             try:
-                self.logger.info(f"验证签到状态 (第 {attempt + 1}/{max_retries} 次)")
-
-                # 刷新页面重新检查签到状态
-                self.driver.refresh()
-                TimingManager.smart_wait(
-                    TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger
-                )
-
-                # 检查是否有系统繁忙提示
-                if self._check_system_busy():
-                    self.logger.warning(f"检测到系统繁忙提示 (第 {attempt + 1} 次)")
-                    if attempt < max_retries - 1:
-                        wait_time = (attempt + 1) * 5  # 递增等待时间：5秒、10秒、15秒
-                        self.logger.info(f"等待 {wait_time} 秒后重试...")
-                        TimingManager.smart_wait(wait_time, 1.0, self.logger)
-                        continue
-                    else:
-                        self.logger.error("系统繁忙，重试次数已达上限")
-                        return False
-
-                # 重新检查签到状态
-                signin_status = self._check_signin_status()
-
-                if signin_status == "already_signed":
-                    self.logger.info("✅ 签到验证成功，状态确认已签到")
+                TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.5 * attempt, self.logger)
+                self.driver.get(self.sign_url)
+                TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
+                status = self._check_signin_status()
+                if status == "already_signed":
+                    self.logger.info("签到验证成功，页面确认今日已签到")
                     return True
-                elif signin_status == "need_signin":
-                    self.logger.warning(f"签到状态仍显示未签到 (第 {attempt + 1} 次)")
-                    if attempt < max_retries - 1:
-                        # 如果仍显示未签到，重新执行签到流程
-                        self.logger.info("重新执行签到流程...")
-                        wait_time = (attempt + 1) * 2  # 等待时间：2秒、4秒、6秒
-                        self.logger.info(f"等待 {wait_time} 秒后重新签到...")
-                        TimingManager.smart_wait(wait_time, 1.0, self.logger)
-
-                        # 重新执行签到操作
-                        if self._perform_signin_action():
-                            self.logger.info("重新签到成功")
-                            return True
-                        else:
-                            self.logger.warning("重新签到失败，继续重试")
-                            continue
-                    else:
-                        self.logger.error("签到验证失败，状态仍显示未签到")
-                        return False
+                if status == "need_signin":
+                    self.logger.warning("页面仍显示未签到")
                 else:
-                    self.logger.warning(f"无法确定签到状态 (第 {attempt + 1} 次)")
-                    if attempt < max_retries - 1:
-                        # 如果无法确定状态，也尝试重新执行签到流程
-                        self.logger.info("状态不明确，尝试重新执行签到流程...")
-                        wait_time = (attempt + 1) * 2  # 等待时间：2秒、4秒、6秒
-                        self.logger.info(f"等待 {wait_time} 秒后重新签到...")
-                        TimingManager.smart_wait(wait_time, 1.0, self.logger)
+                    self.logger.warning("未能确认签到状态")
+            except Exception as exc:
+                self.logger.warning(f"复查签到状态失败: {type(exc).__name__}")
 
-                        # 重新执行签到操作
-                        if self._perform_signin_action():
-                            self.logger.info("重新签到成功")
-                            return True
-                        else:
-                            self.logger.warning("重新签到失败，继续重试")
-                            continue
-                    else:
-                        self.logger.error("签到验证失败，无法确定状态")
-                        return False
-
-            except Exception as e:
-                self.logger.error(f"验证签到状态时出错 (第 {attempt + 1} 次): {e}")
-                if attempt < max_retries - 1:
-                    wait_time = (attempt + 1) * 2
-                    self.logger.info(f"等待 {wait_time} 秒后重试...")
-                    TimingManager.smart_wait(wait_time, 1.0, self.logger)
-                    continue
-                else:
-                    self.logger.error("签到验证失败，重试次数已达上限")
-                    return False
-
+        self.logger.error("未确认今日已签到，停止复查")
         return False
 
     def _check_system_busy(self) -> bool:
