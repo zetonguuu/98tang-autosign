@@ -37,6 +37,7 @@ class SignInManager:
         self.base_url = config.get("base_url", "https://www.sehuatang.org")
         self.home_url = self.base_url
         self.login_blocked = False
+        self.manual_required = False
         self.sign_url = f"{self.base_url.rstrip('/')}/plugin.php?id=dd_sign:index"
 
         # 认证配置
@@ -718,42 +719,11 @@ class SignInManager:
             self.logger.error(f"检查签到状态时出错: {e}")
             return "unknown"
 
-    def _signin_feedback(self):
-        """仅检查点击后出现的提示和控件类型，日志不包含页面正文。"""
-        result = self.driver.execute_script(r"""
-            const old = window.__beforeSignLines || [];
-            const added = document.body.innerText.split('\n').filter(l=>!old.includes(l));
-            const modal = [...document.querySelectorAll(
-                '#ntcwin, .alert_error, .alert_info, .alert_right, .fwinmask, [role=dialog], .layui-layer, #messagetext'
-            )].filter(e=>e.offsetWidth && e.offsetHeight);
-            const t = [...added, ...modal.map(m=>m.innerText)].join(' ');
-            const flags = ['回复','回帖','发帖','发贴','回贴','帖子','一次','至少','还需','还需要',
-                '今日','今天','昨天','时间','间隔','分钟','登录','完成','先','才能','才可','条件',
-                '签到','已签到','成功','未签到','失败','用户组','权限','抱歉','请','手机','客户端',
-                '限制','稍后','繁忙','维护','绑定','激活','邮箱','认证','验证','验证码','问题',
-                '答案','输入','算术','人机','安全','检查','访问','确定','确认','提交','取消','关闭',
-                '不允许','异常','积分','金币','不足','扣除','心情','奖励','错误','选择','连续',
-                '任務','任务','评论','回復','回覆','發帖','發貼','回應','回文','评论','留言',
-                '一帖','一贴','任意','发布','发表','浏览','观看','广告','每日','日常','社区',
-                '点击','按住','拖动','滑块','滑动','拼图','图形','图案','图片','刷新','操作',
-                '檢查','驗證','驗証','認證','人機','驗','證','机器人','下方','以下','上方',
-                '下列','步骤','倒计时','秒','等待','再试','重试','算式','计算','等式','数学',
-                '打卡','签名','打码','授权','关注','分享','問答','答题','开关','挑战','通过',
-                '一次性','自动','按顺序','依次','点选','汉字','查验','活跃','captcha','Turnstile'];
-            const prompt = added.find(l=>l.includes('请') && l.includes('完成') && l.length<=60) || '';
-            const frames = [...document.querySelectorAll('iframe')].filter(f=>f.offsetWidth && f.offsetHeight);
-            const detect = s=>document.querySelectorAll(s).length;
-            const words = '请完成以下任务操作后再点击图片中所有的按住滑块拖动到最右边拼图安全人机驗證验证认证检查继续下一步登录回复回帖发表发贴帖子次个条今日今天每天至少任意达成条件参与留言评论浏览阅读版块签到答题数学计算等式提交先需要您还未已进行本站确认按钮通过下方上面等待秒内选择順序依次汉字图标挑战时间倒计时加载失败刷新重试前往廣告广告观看关注分享打卡即可才可正常使用此功能有权限领取奖励激活绑定手机邮箱自動机器人拖拽至底左右方向保持不动长按住点选拖拽空白区域正确位置每天满';
-            const hint = [...prompt].map(c=>words.includes(c)?c:'·').join('');
-            const challenge = frames.some(f=>/challenges.cloudflare.com|recaptcha|hcaptcha|captcha/i.test(f.src));
-            const widgets = detect('[class*=captcha], [id*=captcha], [class*=turnstile], [name*=turnstile], [class*=geetest]');
-            return {hint, frames:frames.length, challenge, widgets, canvas:detect('canvas'),
-                tags: flags.filter(k=>t.includes(k)), changes:added.length, dialogs:modal.length,
-                forms: modal.reduce((n,m)=>n+m.querySelectorAll('form').length,0),
-                answer: !!document.querySelector('input[name=secanswer],input[id*=secqaaverify]'),
-                buttons:modal.reduce((n,m)=>n+m.querySelectorAll('button').length,0)};
-        """)
-        self.logger.info(f"签到反馈: {result}")
+    def _manual_check_visible(self) -> bool:
+        """只识别已确认的滑块提示，不处理或提交人机验证。"""
+        return self.driver.execute_script("""
+            return document.body.innerText.includes('请拖动滑块完成拼图');
+        """) is True
 
     def _perform_signin_action(self) -> bool:
         """
@@ -772,12 +742,14 @@ class SignInManager:
                 return False
 
             self.logger.info("点击今日未签到按钮")
-            self.driver.execute_script("window.__beforeSignLines = document.body.innerText.split('\\n')")
             sign_button.click()
             TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 1.0, self.logger)
-            self._signin_feedback()
-            TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 2.0, self.logger)
-            self._signin_feedback()
+            if not self._manual_check_visible():
+                TimingManager.smart_wait(TimingManager.PAGE_LOAD_DELAY, 2.0, self.logger)
+            if self._manual_check_visible():
+                self.manual_required = True
+                self.logger.warning("检测到滑块拼图，需人工验证，未签到")
+                return False
             if not self.handle_sign_verification():
                 self.logger.error("签到验证失败")
                 return False

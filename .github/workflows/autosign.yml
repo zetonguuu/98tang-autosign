@@ -74,7 +74,7 @@ jobs:
         echo "🌏 当前北京时间: $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
         echo "🚀 开始执行自动签到任务"
         
-    - name: 执行自动签到
+    - name: 登录并检查签到状态
       id: autosign
       env:
         # 必需配置
@@ -132,7 +132,20 @@ jobs:
         echo "🔗 目标网站: $BASE_URL"
         echo ""
         
-        python main.py
+        rc=0
+        python main.py || rc=$?
+        case "$rc" in
+          0) echo "result=completed" >> "$GITHUB_OUTPUT" ;;
+          3) echo "result=manual" >> "$GITHUB_OUTPUT" ;;
+          *) exit "$rc" ;;
+        esac
+
+    - name: 需人工完成滑块拼图，本次未签到
+      if: steps.autosign.outputs.result == 'manual'
+      run: |
+        echo "::warning::需要人工完成滑块拼图，本次未签到"
+        echo "### 本次未签到" >> "$GITHUB_STEP_SUMMARY"
+        echo "已登录。论坛要求人工拖动滑块，请在自己的浏览器中打开论坛签到页完成验证。" >> "$GITHUB_STEP_SUMMARY"
         
     - name: 上传日志和调试文件
       if: always()
@@ -146,7 +159,9 @@ jobs:
     - name: 执行结果通知
       if: always()
       run: |
-        if [ "${{ steps.autosign.outcome }}" = "success" ]; then
+        if [ "${{ steps.autosign.outputs.result }}" = "manual" ]; then
+          echo "需人工验证，未签到"
+        elif [ "${{ steps.autosign.outcome }}" = "success" ]; then
           echo "✅ 自动签到执行成功 (Environment secrets模式: 98tang-autosign)"
         else
           echo "❌ 自动签到执行失败"
@@ -208,7 +223,7 @@ jobs:
         echo "🌏 当前北京时间: $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
         echo "🚀 开始执行自动签到任务"
         
-    - name: 执行自动签到
+    - name: 登录并检查签到状态
       id: autosign
       env:
         # 必需配置
@@ -267,7 +282,20 @@ jobs:
         echo "🔗 目标网站: $BASE_URL"
         echo ""
         
-        python main.py
+        rc=0
+        python main.py || rc=$?
+        case "$rc" in
+          0) echo "result=completed" >> "$GITHUB_OUTPUT" ;;
+          3) echo "result=manual" >> "$GITHUB_OUTPUT" ;;
+          *) exit "$rc" ;;
+        esac
+
+    - name: 需人工完成滑块拼图，本次未签到
+      if: steps.autosign.outputs.result == 'manual'
+      run: |
+        echo "::warning::需要人工完成滑块拼图，本次未签到"
+        echo "### 本次未签到" >> "$GITHUB_STEP_SUMMARY"
+        echo "已登录。论坛要求人工拖动滑块，请在自己的浏览器中打开论坛签到页完成验证。" >> "$GITHUB_STEP_SUMMARY"
         
     - name: 上传日志和调试文件
       if: always()
@@ -281,7 +309,9 @@ jobs:
     - name: 执行结果通知
       if: always()
       run: |
-        if [ "${{ steps.autosign.outcome }}" = "success" ]; then
+        if [ "${{ steps.autosign.outputs.result }}" = "manual" ]; then
+          echo "需人工验证，未签到"
+        elif [ "${{ steps.autosign.outcome }}" = "success" ]; then
           echo "✅ 自动签到执行成功 (Repository secrets模式 - 回退模式)"
           echo "💡 建议配置 98tang-autosign 环境以获得更好的安全性和管理"
         else

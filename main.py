@@ -129,6 +129,12 @@ def main():
             # 清理全局引用
             _app_instance = None
             return 0
+        elif app.manual_required and all(
+            result.success for result in app.task_results if result.task_type != "signin"
+        ):
+            print("⚠️ 需要人工验证，本次未签到")
+            _app_instance = None
+            return 3
         else:
             print("❌ 程序执行失败")
             # 清理全局引用

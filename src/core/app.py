@@ -73,6 +73,7 @@ class AutoSignApp:
         # 执行摘要数据
         self.execution_start_time: Optional[str] = None
         self.task_results: list = []
+        self.manual_required = False
 
         # 应用全局延迟倍数
         timing_config = self.config_manager.get_timing_config()
@@ -507,6 +508,10 @@ class AutoSignApp:
                 self._record_task_result("signin", True, "签到执行成功")
                 return True
             else:
+                if self.signin_manager.manual_required:
+                    self.manual_required = True
+                    self._record_task_result("signin", False, "需人工完成滑块拼图，未签到")
+                    return False
                 error_msg = "签到失败"
                 self.logger.error(error_msg)
                 self._record_task_result("signin", False, "签到执行失败")
@@ -584,6 +589,8 @@ class AutoSignApp:
                 # 步骤5: 签到
                 self.logger.debug("步骤5: 执行签到流程")
                 if not self._perform_signin():
+                    if self.manual_required:
+                        return False
                     # 从任务结果中获取更详细的错误信息
                     signin_result = next(
                         (r for r in self.task_results if r.task_type == "signin"), None
@@ -615,6 +622,8 @@ class AutoSignApp:
                 if execution_success:
                     # 发送成功摘要
                     self._send_execution_summary(True)
+                elif self.manual_required:
+                    self._send_execution_summary(False)
                 else:
                     # 发送失败摘要和错误通知
                     self._send_execution_summary(False)
